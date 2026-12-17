@@ -29,7 +29,9 @@ class DFlashSpeculatorConfig(DraftModelSpeculatorConfig):
     @classmethod
     def adapt_draft_model_config(cls, spec: "SpeculativeConfig") -> None:
         assert cls.base_method is not None
-        wrap_eagle_hf_config(spec, cls.base_method)
+        # K3 DFlash2 already declares a native MLA architecture.
+        if spec.draft_model_config.hf_config.model_type != "k3_dflash2":
+            wrap_eagle_hf_config(spec, cls.base_method)
 
     @classmethod
     def supports_draft_eplb(cls, draft_model_config: "ModelConfig") -> bool:

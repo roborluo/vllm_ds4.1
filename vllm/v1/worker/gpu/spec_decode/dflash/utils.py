@@ -41,6 +41,14 @@ def load_dflash_model(target_model: nn.Module, vllm_config: VllmConfig) -> nn.Mo
         load_config=get_draft_load_config(vllm_config),
     )
     draft_vllm_config = speculative_config.apply_draft_eplb_overrides(draft_vllm_config)
+    if draft_model_config.hf_config.model_type == "k3_dflash2":
+        from vllm.model_executor.models.utils import get_draft_quant_config
+
+        # The target config is retained for layer offsets, not draft quantization.
+        draft_vllm_config.quant_config = get_draft_quant_config(vllm_config)
+        draft_vllm_config.cache_config.user_specified_block_size = (
+            vllm_config.cache_config.user_specified_block_size
+        )
     with set_model_tag("dflash_head"):
         dflash_model = get_model(
             vllm_config=draft_vllm_config, model_config=draft_model_config
