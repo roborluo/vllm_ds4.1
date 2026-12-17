@@ -9,6 +9,7 @@ DSpark's Markov head. Reference: SGLang ``models/dflash.py`` (``DFlash2DraftMode
 ``attention_mode: mla``).
 """
 
+import os
 import re
 from collections.abc import Iterable
 
@@ -170,10 +171,21 @@ class K3DFlash2Model(K3DSparkModel):
             getattr(self.config, "target_hidden_size", None)
             or vllm_config.model_config.get_hidden_size()
         )
+        self.fast = (
+            os.getenv("K31_DF2_FAST") == "1"
+            and vllm_config.additional_config.get("decode_backend")
+            == "latency_specialized"
+        )
+        if self.fast and os.getenv("K31_SE2") != "0":
+            raise ValueError(
+                "K31_DF2_FAST=1 requires K31_SE2=0 to keep the context TP "
+                "all-gather off the early context stream."
+            )
         self.context_proj = ColumnParallelLinear(
             target_hidden_size * len(draft_config["target_layer_ids"]),
             self.config.hidden_size,
-            disable_tp=True,
+            disable_tp=not self.fast,
+            gather_output=self.fast,
             bias=False,
             return_bias=False,
             quant_config=self.quant_config,
@@ -316,3 +328,7 @@ class K3DFlash2MLAForCausalLM(nn.Module):
 
     def process_weights_after_loading(self) -> None:
         self.model._build_fused_context_kv_metadata()
+        if self.model.fast:
+            from vllm.models.kimi_k3.nvidia.specialized_decode.drafter import linears
+
+            linears.install(self.model)

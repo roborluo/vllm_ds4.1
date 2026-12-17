@@ -999,3 +999,76 @@ def test_top_k_tokens_stay_in_the_processor_vocabulary(default_vllm_config):
     _, ids = processor.get_top_k_tokens(head, hidden_states, 4)
     assert (ids < vocab_size).all()
     assert (processor.get_top_tokens(head, hidden_states) < vocab_size).all()
+
+
+@pytest.mark.skip_global_cleanup
+@pytest.mark.parametrize("tp", [8, 16])
+@pytest.mark.parametrize(
+    ("fast", "backend"),
+    [(False, "latency_specialized"), (True, "auto"), (True, "latency_specialized")],
+)
+def test_k3_dflash2_fast_switch(monkeypatch, tp, fast, backend):
+    from unittest.mock import patch
+
+    from vllm.config import set_current_vllm_config
+    from vllm.models.kimi_k3.nvidia import mla
+    from vllm.models.kimi_k3.nvidia.dflash2_mla import K3DFlash2MLAForCausalLM
+    from vllm.models.kimi_k3.nvidia.specialized_decode.drafter import linears
+    from vllm.transformers_utils.configs.k3_dflash2 import K3DFlash2Config
+
+    hf = K3DFlash2Config(
+        hidden_size=7168,
+        num_hidden_layers=5,
+        num_attention_heads=96,
+        block_size=5,
+        dflash_config=dict(
+            attention_mode="mla",
+            target_layer_ids=[1, 2, 92],
+            swa_window_size=1024,
+            conv_kernel_size=2,
+            conv_group_size=16,
+            selector_rank=512,
+            selector_top_k=16,
+        ),
+    )
+    current, config = _mock_draft_configs(monkeypatch, hf, dtype=torch.bfloat16)
+    monkeypatch.setenv("K31_DF2_FAST", str(int(fast)))
+    monkeypatch.setattr(
+        "vllm.distributed.parallel_state._TP",
+        SimpleNamespace(rank_in_group=0, world_size=tp),
+    )
+    # Only replace the GPU backend and process group. Build the actual projections.
+    impl = SimpleNamespace(dcp_world_size=tp, lse_base_on_e=False)
+    attn = SimpleNamespace(get_impl_cls=lambda: lambda **kwargs: impl)
+    monkeypatch.setattr(mla, "get_attn_backend", lambda *args, **kwargs: attn)
+    monkeypatch.setattr(mla, "get_mla_prefill_backend", lambda c: lambda **kw: None)
+    monkeypatch.setattr(mla, "MLADCPManager", lambda **kwargs: None)
+    monkeypatch.setattr(mla, "_init_kv_cache_quant", lambda *args: None)
+    current.parallel_config.decode_context_parallel_size = tp
+    config.additional_config = {"decode_backend": backend}
+    config.cache_config = current.cache_config
+    config.model_config.get_hidden_size = lambda: hf.hidden_size
+    config.scheduler_config = SimpleNamespace(max_num_batched_tokens=16384)
+    config.speculative_config.num_speculative_tokens = 7
+
+    with set_current_vllm_config(current), torch.device("meta"):
+        enabled = fast and backend == "latency_specialized"
+        monkeypatch.delenv("K31_SE2", raising=False)
+        if enabled:
+            with pytest.raises(ValueError, match="K31_SE2=0"):
+                K3DFlash2MLAForCausalLM(vllm_config=config)
+            monkeypatch.setenv("K31_SE2", "1")
+            with pytest.raises(ValueError, match="K31_SE2=0"):
+                K3DFlash2MLAForCausalLM(vllm_config=config)
+            monkeypatch.setenv("K31_SE2", "0")
+        model = K3DFlash2MLAForCausalLM(vllm_config=config)
+        rows = hf.hidden_size // tp if enabled else hf.hidden_size
+        assert model.model.context_proj.weight.shape == (rows, 3 * hf.hidden_size)
+        assert model.get_draft_attn_causal() == [True] * 5
+        for layer in model.model.layers:
+            assert layer.attention_conv.block_size == layer.mlp_conv.block_size == 8
+            assert layer.self_attn.draft_window == 1024
+            assert layer.self_attn.num_local_heads == 96 // tp
+        with patch.object(linears, "install") as install:
+            model.process_weights_after_loading()
+            assert install.call_count == int(enabled)

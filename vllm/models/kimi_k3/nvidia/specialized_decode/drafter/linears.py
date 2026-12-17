@@ -69,7 +69,7 @@ class DraftGemm:
             self.engines[m] = PreparedWarpSplitK(self.weight, {m: tactic})
         except Exception as exc:  # capability fallback: cuBLAS
             logger.warning_once(
-                "DSpark drafter GEMM %dx%d (M %d) on cuBLAS: %s", self.n, self.k, m, exc
+                "K3 drafter GEMM %dx%d (M %d) on cuBLAS: %s", self.n, self.k, m, exc
             )
             self.eligible = False
 
