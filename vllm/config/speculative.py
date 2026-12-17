@@ -126,6 +126,7 @@ _QWEN3_OMNI_DSPARK_ARCHITECTURE = "Qwen3OmniDSparkModel"
 # See `SpeculatorConfig.supported_options`.
 _METHOD_SPECIFIC_OPTIONS = (
     "dspark_draft_topk",
+    "match_draft_top_p",
     "draft_lm_head_quantization",
     "index_share_for_mtp_iteration",
     "xpress_topc",
@@ -691,6 +692,10 @@ class SpeculativeConfig:
     during rejection sampling. This comes at the cost of additional GPU memory
     usage."""
 
+    match_draft_top_p: bool | None = None
+    """Use the request's top-p nucleus for K3 DFlash2 candidate sampling and
+    cache the same masked scores for rejection sampling. Disabled by default."""
+
     dspark_draft_topk: int | None = Field(default=None, ge=1)
     """For Qwen3 DSpark drafting, evaluate the Markov projection only for the
     top-k base-logit candidates. Requires draft tensor parallel size 1."""
@@ -756,6 +761,7 @@ class SpeculativeConfig:
             "enable_adaptive_verification",
             "draft_sample_method",
             "dspark_draft_topk",
+            "match_draft_top_p",
             "xpress_topc",
             "fly_window_size",
             "fly_entropy_threshold",
